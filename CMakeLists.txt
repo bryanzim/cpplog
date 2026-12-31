@@ -1,7 +1,9 @@
-cmake_minimum_required(VERSION 3.11)
+cmake_minimum_required(VERSION 3.21)
 project(dechamps_cpplog LANGUAGES CXX)
 
-set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
 # clang-cl does not implement MSVC /analyze.
 # /wd4458 and /wd4456 suppress shadowing warnings from lambdas that intentionally
 # reuse the name of the variable they initialize.
