@@ -1,17 +1,23 @@
 #include "log.h"
 
-#include <windows.h>
+#ifdef _WIN32
+#include <Windows.h>
+#endif
 
+#include <condition_variable>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
-#include <memory>
+#include <limits>
 #include <mutex>
 #include <optional>
+#include <sstream>
 #include <string>
-#include <type_traits>
+#include <string_view>
+#include <utility>
+#include <vector>
 
 namespace dechamps_cpplog
 {
@@ -19,49 +25,38 @@ namespace dechamps_cpplog
     namespace
     {
 
-        template <auto functionPointer>
-        struct FunctionPointerFunctor
-        {
-            template <typename... Args>
-            auto operator()(Args&&... args)
-            {
-                return functionPointer(std::forward<Args>(args)...);
-            }
-        };
-
-        using Library = std::unique_ptr<std::decay_t<decltype(*HMODULE())>, FunctionPointerFunctor<FreeLibrary>>;
-
         // On systems that support GetSystemTimePreciseAsFileTime() (i.e. Windows 8 and greater), use that.
         // Otherwise, fall back to GetSystemTimeAsFileTime().
         // See https://github.com/dechamps/FlexASIO/issues/15
-        decltype(GetSystemTimeAsFileTime)* GetSystemTimeAsFileTimeFunction()
+        [[nodiscard]] decltype(::GetSystemTimeAsFileTime)* GetSystemTimeAsFileTimeFunction()
         {
             static const auto function = [] {
-                static const Library library(LoadLibraryA("kernel32.dll"));
+                // kernel32.dll stays loaded for the life of the process.
+                static const HMODULE library{ ::LoadLibraryA("kernel32.dll") };
                 if (library != nullptr)
                 {
-                    const auto function = GetProcAddress(library.get(), "GetSystemTimePreciseAsFileTime");
-                    if (function != nullptr)
+                    const FARPROC procAddress = ::GetProcAddress(library, "GetSystemTimePreciseAsFileTime");
+                    if (procAddress != nullptr)
                     {
-                        return reinterpret_cast<decltype(GetSystemTimePreciseAsFileTime)*>(function);
+                        return reinterpret_cast<decltype(::GetSystemTimePreciseAsFileTime)*>(procAddress);
                     }
                 }
-                return GetSystemTimeAsFileTime;
+                return ::GetSystemTimeAsFileTime;
             }();
             return function;
         }
 
-        std::int64_t FileTimeToTenthsOfUs(const FILETIME filetime)
+        [[nodiscard]] constexpr std::int64_t FileTimeToTenthsOfUs(const FILETIME filetime)
         {
-            ULARGE_INTEGER integer;
+            ULARGE_INTEGER integer{};
             integer.LowPart = filetime.dwLowDateTime;
             integer.HighPart = filetime.dwHighDateTime;
-            return integer.QuadPart;
+            return static_cast<std::int64_t>(integer.QuadPart);
         }
 
-        std::string FormatSystemTimeISO8601(const SYSTEMTIME& systemtime)
+        [[nodiscard]] std::string FormatSystemTimeISO8601(const SYSTEMTIME& systemtime)
         {
-            std::stringstream stream;
+            std::stringstream stream{};
             stream.fill('0');
             stream << std::setw(2) << systemtime.wYear << "-" << std::setw(2) << systemtime.wMonth << "-" << std::setw(2) << systemtime.wDay;
             stream << "T";
@@ -69,11 +64,11 @@ namespace dechamps_cpplog
             return stream.str();
         }
 
-        std::pair<TIME_ZONE_INFORMATION, LONG> GetTimezoneAndBias()
+        [[nodiscard]] std::pair<TIME_ZONE_INFORMATION, LONG> GetTimezoneAndBias()
         {
-            TIME_ZONE_INFORMATION localTimezone;
+            TIME_ZONE_INFORMATION localTimezone{};
             // Note: contrary to what MSDN seems to indicate, TIME_ZONE_INFORMATION::Bias does *not* include the StandardBias/DaylightBias.
-            switch (GetTimeZoneInformation(&localTimezone))
+            switch (::GetTimeZoneInformation(&localTimezone))
             {
             case TIME_ZONE_ID_UNKNOWN:
                 return { localTimezone, localTimezone.Bias };
@@ -86,10 +81,10 @@ namespace dechamps_cpplog
             }
         }
 
-        std::string FormatFiletimeISO8601(const FILETIME filetime)
+        [[nodiscard]] std::string FormatFiletimeISO8601(const FILETIME filetime)
         {
-            SYSTEMTIME systemtimeUTC;
-            if (!FileTimeToSystemTime(&filetime, &systemtimeUTC))
+            SYSTEMTIME systemtimeUTC{};
+            if (!::FileTimeToSystemTime(&filetime, &systemtimeUTC))
             {
                 std::abort();
             }
@@ -97,19 +92,19 @@ namespace dechamps_cpplog
 
             const auto localTimezoneAndBias = GetTimezoneAndBias();
 
-            SYSTEMTIME systemtimeLocal;
-            if (!SystemTimeToTzSpecificLocalTime(&localTimezoneAndBias.first, &systemtimeUTC, &systemtimeLocal))
+            SYSTEMTIME systemtimeLocal{};
+            if (!::SystemTimeToTzSpecificLocalTime(&localTimezoneAndBias.first, &systemtimeUTC, &systemtimeLocal))
             {
                 std::abort();
             }
 
-            std::stringstream stream;
+            std::stringstream stream{};
             stream.fill('0');
 
             stream << FormatSystemTimeISO8601(systemtimeLocal);
 
-            FILETIME truncatedFiletime;
-            if (!SystemTimeToFileTime(&systemtimeUTC, &truncatedFiletime))
+            FILETIME truncatedFiletime{};
+            if (!::SystemTimeToFileTime(&systemtimeUTC, &truncatedFiletime))
             {
                 std::abort();
             }
@@ -122,11 +117,10 @@ namespace dechamps_cpplog
             return stream.str();
         }
 
-
-        std::string GetModuleName()
+        [[nodiscard]] std::string GetModuleName()
         {
             std::string moduleName(MAX_PATH, 0);
-            moduleName.resize(GetModuleFileNameA(nullptr, moduleName.data(), static_cast<DWORD>(moduleName.size())));
+            moduleName.resize(::GetModuleFileNameA(nullptr, moduleName.data(), static_cast<DWORD>(moduleName.size())));
             return moduleName;
         }
 
@@ -134,12 +128,13 @@ namespace dechamps_cpplog
 
     PreambleLogSink::PreambleLogSink(LogSink& backend) : backend(backend)
     {
-        Logger(this) << "Log time source: " << ((GetSystemTimeAsFileTimeFunction() == GetSystemTimeAsFileTime) ? "GetSystemTimeAsFileTime" : "GetSystemTimePreciseAsFileTime");
+        Logger(this) << "Log time source: " << ((GetSystemTimeAsFileTimeFunction() == ::GetSystemTimeAsFileTime) ? "GetSystemTimeAsFileTime" : "GetSystemTimePreciseAsFileTime");
         Logger(this) << "Host process: " << GetModuleName();
     }
 
-    FileLogSink::FileLogSink(std::filesystem::path path, Options options) : path(std::move(path)), options(std::move(options)), stream(this->path, std::ios::app | std::ios::out)
+    FileLogSink::FileLogSink(std::filesystem::path path, Options options) : path(std::move(path)), options(std::move(options))
     {
+        stream.open(this->path, std::ios::app | std::ios::out);
         Logger(this) << "Logfile opened: " << this->path;
         CheckSize();
     }
@@ -188,16 +183,16 @@ namespace dechamps_cpplog
 
     void ThreadSafeLogSink::Write(const std::string_view str)
     {
-        std::scoped_lock lock(mutex);
+        std::scoped_lock<std::mutex> lock{ mutex };
         backend.Write(str);
     }
 
     void AsyncLogSink::Write(const std::string_view str)
     {
-        std::string strCopy(str);
-        bool notify;
+        std::string strCopy{ str };
+        bool notify{};
         {
-            std::scoped_lock lock(mutex);
+            std::scoped_lock<std::mutex> lock{ mutex };
             if (shutdown)
             {
                 std::abort();
@@ -215,13 +210,13 @@ namespace dechamps_cpplog
     {
         for (;;)
         {
-            std::vector<std::string> localQueue;
+            std::vector<std::string> localQueue{};
             localQueue.reserve(32U);
-            bool localShutdown;
+            bool localShutdown{};
 
             {
-                std::unique_lock lock(mutex);
-                stateChanged.wait(lock, [&] { return !queue.empty() || shutdown; });
+                std::unique_lock<std::mutex> lock{ mutex };
+                stateChanged.wait(lock, [&] { return (!queue.empty()) || shutdown; });
                 localQueue.swap(queue);
                 localShutdown = shutdown;
             }
@@ -238,10 +233,15 @@ namespace dechamps_cpplog
         }
     }
 
+    AsyncLogSink::AsyncLogSink(LogSink& backend) : backend(backend)
+    {
+        thread = std::thread([this] { RunThread(); });
+    }
+
     AsyncLogSink::~AsyncLogSink()
     {
         {
-            std::scoped_lock lock(mutex);
+            std::scoped_lock<std::mutex> lock{ mutex };
             shutdown = true;
         }
         stateChanged.notify_all();
@@ -266,11 +266,11 @@ namespace dechamps_cpplog
         }
         if (options.prependProcessId)
         {
-            stream << GetCurrentProcessId() << " ";
+            stream << ::GetCurrentProcessId() << " ";
         }
         if (options.prependThreadId)
         {
-            stream << GetCurrentThreadId() << " ";
+            stream << ::GetCurrentThreadId() << " ";
         }
     }
 

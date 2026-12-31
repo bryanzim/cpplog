@@ -22,7 +22,9 @@ namespace dechamps_cpplog
     class LogSink
     {
     public:
-        virtual void Write(std::string_view) = 0;
+        virtual ~LogSink() noexcept = default;
+
+        virtual void Write(std::string_view str) = 0;
     };
 
     class PreambleLogSink final : public LogSink
@@ -58,7 +60,7 @@ namespace dechamps_cpplog
 
         explicit FileLogSink(std::filesystem::path path) : FileLogSink(std::move(path), Options{}) {}
         FileLogSink(std::filesystem::path path, Options options);
-        ~FileLogSink();
+        ~FileLogSink() override;
 
         void Write(const std::string_view str) override;
 
@@ -77,7 +79,7 @@ namespace dechamps_cpplog
     public:
         explicit ThreadSafeLogSink(LogSink& backend) : backend(backend) {}
 
-        void Write(std::string_view) override;
+        void Write(const std::string_view str) override;
 
     private:
         std::mutex mutex;
@@ -87,10 +89,10 @@ namespace dechamps_cpplog
     class AsyncLogSink final : public LogSink
     {
     public:
-        explicit AsyncLogSink(LogSink& backend) : backend(backend), thread([&] { RunThread(); }) {}
-        ~AsyncLogSink();
+        explicit AsyncLogSink(LogSink& backend);
+        ~AsyncLogSink() override;
 
-        void Write(std::string_view) override;
+        void Write(const std::string_view str) override;
 
     private:
         void RunThread();
